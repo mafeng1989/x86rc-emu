@@ -48,7 +48,6 @@ fn error_code(error: Error) -> u32 {
         Error::InvalidInstruction(_) => 10,
         Error::Unsupported { .. } => 11,
         Error::Exception(_) => 12,
-        Error::Busy => 13,
         _ => 14,
     }
 }

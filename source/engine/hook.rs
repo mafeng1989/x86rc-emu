@@ -1,3 +1,5 @@
+use std::rc::Rc;
+
 use crate::engine::block::Trap;
 use crate::engine::{Engine, LEAVE_BLOCK};
 use crate::error::{Error, Result};
@@ -35,19 +37,19 @@ pub enum InstructionHook {
     Sysenter,
 }
 
-pub(crate) type CodeCallback<D> = Box<dyn FnMut(&mut Engine<D>, u64, u32) -> Result<()>>;
+pub(crate) type CodeCallback<D> = Rc<dyn Fn(&mut Engine<D>, u64, u32) -> Result<()>>;
 pub(crate) type MemoryCallback<D> =
-    Box<dyn FnMut(&mut Engine<D>, Access, u64, usize, i64) -> Result<bool>>;
-pub(crate) type InterruptCallback<D> = Box<dyn FnMut(&mut Engine<D>, u32) -> Result<bool>>;
-pub(crate) type InstructionCallback<D> = Box<dyn FnMut(&mut Engine<D>) -> Result<bool>>;
-pub(crate) type UnsupportedCallback<D> = Box<dyn FnMut(&mut Engine<D>, u64, u32) -> Result<bool>>;
+    Rc<dyn Fn(&mut Engine<D>, Access, u64, usize, i64) -> Result<bool>>;
+pub(crate) type InterruptCallback<D> = Rc<dyn Fn(&mut Engine<D>, u32) -> Result<bool>>;
+pub(crate) type InstructionCallback<D> = Rc<dyn Fn(&mut Engine<D>) -> Result<bool>>;
+pub(crate) type UnsupportedCallback<D> = Rc<dyn Fn(&mut Engine<D>, u64, u32) -> Result<bool>>;
 
 pub(crate) struct Hook<F> {
     pub id: u64,
     pub begin: u64,
     pub end: u64,
     pub smallest: usize,
-    pub callback: Option<F>,
+    pub callback: F,
 }
 
 impl<F> Hook<F> {
@@ -105,7 +107,7 @@ impl<D> Hooks<D> {
             begin,
             end,
             smallest: 1,
-            callback: Some(callback),
+            callback,
         };
         (HookId(id), hook)
     }
@@ -188,10 +190,10 @@ impl<D> Engine<D> {
         &mut self,
         begin: u64,
         end: u64,
-        callback: impl FnMut(&mut Engine<D>, u64, u32) -> Result<()> + 'static,
+        callback: impl Fn(&mut Engine<D>, u64, u32) -> Result<()> + 'static,
     ) -> HookId {
-        let boxed: CodeCallback<D> = Box::new(callback);
-        let (id, hook) = self.hooks.create(begin, end, boxed);
+        let shared: CodeCallback<D> = Rc::new(callback);
+        let (id, hook) = self.hooks.create(begin, end, shared);
         self.hooks.code.push(hook);
         self.pending |= LEAVE_BLOCK;
         id
@@ -201,10 +203,10 @@ impl<D> Engine<D> {
         &mut self,
         begin: u64,
         end: u64,
-        callback: impl FnMut(&mut Engine<D>, u64, u32) -> Result<()> + 'static,
+        callback: impl Fn(&mut Engine<D>, u64, u32) -> Result<()> + 'static,
     ) -> HookId {
-        let boxed: CodeCallback<D> = Box::new(callback);
-        let (id, hook) = self.hooks.create(begin, end, boxed);
+        let shared: CodeCallback<D> = Rc::new(callback);
+        let (id, hook) = self.hooks.create(begin, end, shared);
         self.hooks.block.push(hook);
         self.block_hook_epoch += 1;
         id
@@ -215,20 +217,20 @@ impl<D> Engine<D> {
         kind: MemoryHook,
         begin: u64,
         end: u64,
-        mut callback: impl FnMut(&mut Engine<D>, Access, u64, usize, i64) -> Result<bool> + 'static,
+        callback: impl Fn(&mut Engine<D>, Access, u64, usize, i64) -> Result<bool> + 'static,
     ) -> HookId {
-        let boxed: MemoryCallback<D> = match kind {
+        let shared: MemoryCallback<D> = match kind {
             MemoryHook::WriteMin(smallest) => {
-                Box::new(move |engine, access, address, size, value| {
+                Rc::new(move |engine, access, address, size, value| {
                     if size < smallest {
                         return Ok(true);
                     }
                     callback(engine, access, address, size, value)
                 })
             }
-            _ => Box::new(callback),
+            _ => Rc::new(callback),
         };
-        let (id, mut hook) = self.hooks.create(begin, end, boxed);
+        let (id, mut hook) = self.hooks.create(begin, end, shared);
         match kind {
             MemoryHook::Read => self.hooks.read.push(hook),
             MemoryHook::Write => self.hooks.write.push(hook),
@@ -244,10 +246,10 @@ impl<D> Engine<D> {
 
     pub fn add_interrupt_hook(
         &mut self,
-        callback: impl FnMut(&mut Engine<D>, u32) -> Result<bool> + 'static,
+        callback: impl Fn(&mut Engine<D>, u32) -> Result<bool> + 'static,
     ) -> HookId {
-        let boxed: InterruptCallback<D> = Box::new(callback);
-        let (id, hook) = self.hooks.create(1, 0, boxed);
+        let shared: InterruptCallback<D> = Rc::new(callback);
+        let (id, hook) = self.hooks.create(1, 0, shared);
         self.hooks.interrupt.push(hook);
         id
     }
@@ -255,20 +257,20 @@ impl<D> Engine<D> {
     pub fn add_instruction_hook(
         &mut self,
         kind: InstructionHook,
-        callback: impl FnMut(&mut Engine<D>) -> Result<bool> + 'static,
+        callback: impl Fn(&mut Engine<D>) -> Result<bool> + 'static,
     ) -> HookId {
-        let boxed: InstructionCallback<D> = Box::new(callback);
-        let (id, hook) = self.hooks.create(1, 0, boxed);
+        let shared: InstructionCallback<D> = Rc::new(callback);
+        let (id, hook) = self.hooks.create(1, 0, shared);
         self.hooks.instruction[kind as usize].push(hook);
         id
     }
 
     pub fn add_unsupported_hook(
         &mut self,
-        callback: impl FnMut(&mut Engine<D>, u64, u32) -> Result<bool> + 'static,
+        callback: impl Fn(&mut Engine<D>, u64, u32) -> Result<bool> + 'static,
     ) -> HookId {
-        let boxed: UnsupportedCallback<D> = Box::new(callback);
-        let (id, hook) = self.hooks.create(1, 0, boxed);
+        let shared: UnsupportedCallback<D> = Rc::new(callback);
+        let (id, hook) = self.hooks.create(1, 0, shared);
         self.hooks.unsupported.push(hook);
         id
     }
@@ -283,36 +285,29 @@ impl<D> Engine<D> {
     }
 
     #[inline]
-    pub(super) fn dispatch<F>(
+    pub(super) fn dispatch<F: Clone>(
         &mut self,
         select: HookList<D, F>,
         slot: usize,
         address: Option<u64>,
-        mut call: impl FnMut(&mut Engine<D>, &mut F) -> Result<()>,
+        mut call: impl FnMut(&mut Engine<D>, &F) -> Result<()>,
     ) -> Result<()> {
         let mut index = 0;
         loop {
-            let Some(hook) = select(&mut self.hooks, slot).get_mut(index) else {
+            let Some(hook) = select(&mut self.hooks, slot).get(index) else {
                 return Ok(());
             };
             index += 1;
             if address.is_some_and(|address| !hook.covers(address)) {
                 continue;
             }
-            let Some(mut callback) = hook.callback.take() else {
-                continue;
-            };
-            let id = hook.id;
-            let outcome = call(self, &mut callback);
+            let (id, callback) = (hook.id, hook.callback.clone());
+            call(self, &callback)?;
             let hooks = select(&mut self.hooks, slot);
-            match hooks.iter().position(|hook| hook.id == id) {
-                Some(position) => {
-                    hooks[position].callback = Some(callback);
-                    index = position + 1;
-                }
-                None => index = index.saturating_sub(1),
-            }
-            outcome?;
+            index = match hooks.iter().position(|hook| hook.id == id) {
+                Some(position) => position + 1,
+                None => index.saturating_sub(1),
+            };
         }
     }
 

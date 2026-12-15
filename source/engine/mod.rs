@@ -16,13 +16,14 @@ use crate::arch::cpu::{Cpu, Mode};
 use crate::arch::cpuid;
 use crate::engine::block::{BlockCache, Cause};
 use crate::engine::hook::Hooks;
-use crate::error::{Error, Result};
+use crate::error::Result;
 use crate::memory::Memory;
 
 pub(crate) const STOP: u32 = 1;
 pub(crate) const REDIRECT: u32 = 2;
 pub(crate) const LEAVE_BLOCK: u32 = 4;
 pub(crate) const HALT: u32 = 8;
+const RESUMED: u32 = 16;
 
 const OSXSAVE: u64 = 1 << 18;
 
@@ -31,6 +32,7 @@ pub struct Engine<D> {
     pub(crate) memory: Memory,
     pub(crate) hooks: Hooks<D>,
     pub(crate) pending: u32,
+    origin: u64,
     blocks: BlockCache<D>,
     exits: Vec<u64>,
     until: Option<u64>,
@@ -62,6 +64,7 @@ impl<D> Engine<D> {
             memory: Memory::new(),
             hooks: Hooks::new(),
             pending: 0,
+            origin: 0,
             blocks: BlockCache::new(),
             exits: Vec::new(),
             until: None,
@@ -98,7 +101,15 @@ impl<D> Engine<D> {
 
     pub fn context_restore(&mut self, context: &Context) {
         self.cpu = (*context.0).clone();
-        self.pending |= REDIRECT;
+        self.redirect();
+    }
+
+    pub(crate) fn redirect(&mut self) {
+        if self.pending & RESUMED != 0 && self.cpu.rip == self.origin {
+            self.pending &= !REDIRECT;
+        } else {
+            self.pending |= REDIRECT;
+        }
     }
 
     pub fn cpuid(&self, leaf: u32, subleaf: u32) -> [u32; 4] {
@@ -118,31 +129,44 @@ impl<D> Engine<D> {
         timeout: Option<Duration>,
         count: Option<usize>,
     ) -> Result<StopReason> {
-        if self.running {
-            return Err(Error::Busy);
-        }
-        if until != self.until {
-            self.until = until;
-            self.flush_blocks();
-        }
-        let instrumented = count.is_some() || !self.hooks.code.is_empty();
-        if instrumented != self.instrumented {
-            self.instrumented = instrumented;
-            self.flush_blocks();
-        }
+        let outer = self.running.then(|| {
+            let origin = if self.pending & RESUMED != 0 {
+                self.origin
+            } else {
+                self.cpu.rip
+            };
+            (self.until, self.instrumented, self.pending, origin)
+        });
+        self.sync_blocks(until, count.is_some() || !self.hooks.code.is_empty());
         self.cpu.rip = begin;
         self.pending = 0;
         self.running = true;
         let deadline = timeout.map(|timeout| Instant::now() + timeout);
         let outcome = {
             let _cutoff = timeout
-                .filter(|_| !instrumented)
+                .filter(|_| !self.instrumented)
                 .and_then(|timeout| self.translator_deadline(timeout));
             self.run(deadline, count)
         };
-        self.running = false;
+        match outer {
+            Some((until, instrumented, pending, origin)) => {
+                self.sync_blocks(until, instrumented);
+                self.pending = pending | LEAVE_BLOCK | RESUMED;
+                self.origin = origin;
+                self.redirect();
+            }
+            None => self.running = false,
+        }
         self.blocks.current = u32::MAX;
         outcome
+    }
+
+    fn sync_blocks(&mut self, until: Option<u64>, instrumented: bool) {
+        if until != self.until || instrumented != self.instrumented {
+            self.until = until;
+            self.instrumented = instrumented;
+            self.flush_blocks();
+        }
     }
 
     fn is_exit(&self, address: u64) -> bool {

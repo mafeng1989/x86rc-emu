@@ -38,8 +38,6 @@ pub enum Error {
     Unsupported { address: u64, opcode: Opcode },
     #[error("unhandled cpu exception {0}")]
     Exception(u8),
-    #[error("emulation already running")]
-    Busy,
 }
 
 pub type Result<T, E = Error> = std::result::Result<T, E>;

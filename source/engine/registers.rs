@@ -1,7 +1,7 @@
 use crate::arch::cpu::Segment;
 use crate::arch::flags::mask;
 use crate::arch::register::{Class, Register, SEGMENT_CS};
-use crate::engine::{Engine, LEAVE_BLOCK, REDIRECT};
+use crate::engine::{Engine, LEAVE_BLOCK};
 use crate::error::{Error, Result};
 
 const NOT_PRESENT: u8 = 11;
@@ -35,7 +35,7 @@ impl<D> Engine<D> {
             }
             Class::InstructionPointer { bits } => {
                 self.cpu.rip = value & mask(bits);
-                self.pending |= REDIRECT;
+                self.redirect();
             }
             Class::Flags => {
                 self.cpu.set_eflags(value & 0xFFFF_FFFF, u64::MAX);

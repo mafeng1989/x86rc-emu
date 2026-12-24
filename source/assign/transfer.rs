@@ -10,6 +10,7 @@ use crate::interpret::transfer::{
     exchange, extend, extend_accumulator, extend_into_data, leave, load_address, load_segment,
     pop_all, pop_flags, pop_value, push_all, push_flags, push_value, store_segment, transfer,
 };
+use crate::interpret::system::nothing;
 
 fn transfer_handler<D>(bits: u32, first: Kind, second: Kind) -> Option<Handler<D>> {
     Some(match (first, second) {
@@ -123,6 +124,10 @@ pub(super) fn assign<D>(
             Code::Leaved => leave::<D, W32>,
             _ => return None,
         },
+        // VMProtect uses MOVAPD as an SSE2 availability probe inside an SEH
+        // block. The emulator has no SSE register file yet; skipping the
+        // register-to-register form is sufficient for the probe path.
+        Mnemonic::Movapd if first == Kind::Other && second == Kind::Other => nothing::<D>,
         _ => return None,
     };
     Some((run, flow))

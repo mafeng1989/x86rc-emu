@@ -29,6 +29,12 @@ impl<D> Engine<D> {
         let bound = limit.unwrap_or(usize::MAX);
         let mut executed = 0usize;
         let mut rounds = 0u32;
+        let progress_interval = std::env::var("VMP_EMU_PROGRESS_BLOCKS")
+            .ok()
+            .and_then(|value| value.parse::<u64>().ok())
+            .unwrap_or(0);
+        let mut progress_blocks = 0u64;
+        let progress_started = Instant::now();
         let mut previous: Option<Rc<Block<D>>> = None;
         loop {
             if executed == bound {
@@ -43,6 +49,15 @@ impl<D> Engine<D> {
             }
             self.pending = 0;
             rounds = rounds.wrapping_add(1);
+            progress_blocks = progress_blocks.wrapping_add(1);
+            if progress_interval != 0 && progress_blocks % progress_interval == 0 {
+                eprintln!(
+                    "[emu-progress] blocks={} eip=0x{:x} elapsed={:.2}s",
+                    progress_blocks,
+                    self.cpu.rip,
+                    progress_started.elapsed().as_secs_f64()
+                );
+            }
             let overdue = rounds.is_multiple_of(DEADLINE_INTERVAL)
                 && deadline.is_some_and(|deadline| Instant::now() >= deadline);
             if overdue || (deadline.is_some() && self.translator_expired()) {
